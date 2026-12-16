@@ -10,6 +10,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -39,6 +40,7 @@ import java.net.InetAddress;
 import java.net.Socket;
 import java.net.URL;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
@@ -54,15 +56,24 @@ public class LapletActivity extends Activity {
 
     private static final String PREFS = "laplet_cfg";
     private static final String MODE_LAPLET = "laplet";
+    private static final String MODE_ISLAND = "island";
     private static final String MODE_TV     = "tv";
     private static final String MODE_KIOSK  = "kiosk";
     private static final String ADMIN_PIN   = "1234";
 
     private LinearLayout rootLayout;
+    private LinearLayout mainCardArea;
     private LinearLayout terminalWindow;
+    private LinearLayout filesWindow;
+    private LinearLayout notesWindow;
+
     private ScrollView termScroll;
     private TextView termOutput;
     private EditText termInput;
+    private ScrollView filesScroll;
+    private LinearLayout filesList;
+    private TextView filesPathLabel;
+    private EditText notesEditor;
     private TextView clockView;
 
     private String currentMode = MODE_LAPLET;
@@ -106,10 +117,16 @@ public class LapletActivity extends Activity {
         }
     }
 
+    @Override
+    protected void onPause() {
+        super.onPause();
+        saveNotes();
+    }
+
     private boolean applyIntentMode(Intent intent) {
         if (intent != null && intent.hasExtra("mode")) {
             String m = intent.getStringExtra("mode");
-            if (MODE_LAPLET.equals(m) || MODE_TV.equals(m) || MODE_KIOSK.equals(m)) {
+            if (MODE_LAPLET.equals(m) || MODE_ISLAND.equals(m) || MODE_TV.equals(m) || MODE_KIOSK.equals(m)) {
                 setMode(m, false);
                 return true;
             }
@@ -118,6 +135,7 @@ public class LapletActivity extends Activity {
     }
 
     private void setMode(String mode, boolean rerender) {
+        saveNotes();
         currentMode = mode;
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("mode", mode).apply();
         if (rerender) renderActiveMode();
@@ -134,81 +152,350 @@ public class LapletActivity extends Activity {
         return Math.round(v * getResources().getDisplayMetrics().density);
     }
 
+    private GradientDrawable pillBg(String hex, int radiusDp, String strokeHex) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(hex));
+        gd.setCornerRadius(dp(radiusDp));
+        if (strokeHex != null) {
+            gd.setStroke(dp(1), Color.parseColor(strokeHex));
+        }
+        return gd;
+    }
+
     private void renderActiveMode() {
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.VERTICAL);
-        rootLayout.setBackgroundColor(Color.parseColor("#0F172A"));
+        rootLayout.setBackgroundColor(Color.parseColor("#0B1120"));
 
         if (MODE_TV.equals(currentMode)) {
             buildTvLayout(rootLayout);
         } else if (MODE_KIOSK.equals(currentMode)) {
             buildKioskLayout(rootLayout);
+        } else if (MODE_ISLAND.equals(currentMode)) {
+            buildDesktopShell(rootLayout, true);
         } else {
-            buildLapletLayout(rootLayout);
+            buildDesktopShell(rootLayout, false);
         }
         setContentView(rootLayout);
     }
 
-    private void buildLapletLayout(LinearLayout root) {
+    // --- LORDOS-INSPIRED DESKTOP WORKSPACE (Dock or Top Island) ---
+    private void buildDesktopShell(LinearLayout root, boolean topIsland) {
+        if (topIsland) {
+            root.addView(buildDockBar(true), new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        }
+
         LinearLayout workspace = new LinearLayout(this);
         workspace.setOrientation(LinearLayout.HORIZONTAL);
-        workspace.setPadding(dp(12), dp(12), dp(12), dp(12));
+        workspace.setPadding(dp(10), dp(10), dp(10), dp(10));
         root.addView(workspace, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout icons = new LinearLayout(this);
-        icons.setOrientation(LinearLayout.VERTICAL);
-        icons.setPadding(0, 0, dp(12), 0);
-        icons.addView(makeTile("Browser", "#2563EB", 54, new View.OnClickListener() {
+        // Left Launcher Rail (compact, clean app tiles)
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setPadding(0, 0, dp(10), 0);
+
+        rail.addView(makeTile("Browser", "#2563EB", 46, new View.OnClickListener() {
             @Override public void onClick(View v) { openBrowser("https://duckduckgo.com"); }
         }));
-        icons.addView(makeTile("Terminal", "#16A34A", 54, new View.OnClickListener() {
-            @Override public void onClick(View v) { toggleTerminal(); }
+        rail.addView(makeTile("Files", "#D97706", 46, new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("files"); }
         }));
-        icons.addView(makeTile("Downloads", "#D97706", 54, new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                terminalWindow.setVisibility(View.VISIBLE);
-                runCommand("ls -la " + currentDir.getAbsolutePath());
-            }
+        rail.addView(makeTile("Notes", "#059669", 46, new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("notes"); }
         }));
-        icons.addView(makeTile("All Apps", "#7C3AED", 54, new View.OnClickListener() {
+        rail.addView(makeTile("All Apps", "#7C3AED", 46, new View.OnClickListener() {
             @Override public void onClick(View v) { showStartMenu(); }
         }));
-        workspace.addView(icons, new LinearLayout.LayoutParams(dp(110), LinearLayout.LayoutParams.MATCH_PARENT));
+        workspace.addView(rail, new LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.MATCH_PARENT));
 
+        // Right Workspace Area: Clean Home Overview + Optional Panels (Files / Notes / Terminal)
+        LinearLayout rightPane = new LinearLayout(this);
+        rightPane.setOrientation(LinearLayout.VERTICAL);
+
+        mainCardArea = buildDesktopHomeCard();
+        rightPane.addView(mainCardArea, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        filesWindow = buildFilesWindow();
+        filesWindow.setVisibility(View.GONE);
+        rightPane.addView(filesWindow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        notesWindow = buildNotesWindow();
+        notesWindow.setVisibility(View.GONE);
+        rightPane.addView(notesWindow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Terminal starts HIDDEN so it doesn't hijack the screen
         terminalWindow = buildTerminalWindow();
-        workspace.addView(terminalWindow, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        terminalWindow.setVisibility(View.GONE);
+        rightPane.addView(terminalWindow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        LinearLayout taskbar = new LinearLayout(this);
-        taskbar.setOrientation(LinearLayout.HORIZONTAL);
-        taskbar.setGravity(Gravity.CENTER_VERTICAL);
-        taskbar.setBackgroundColor(Color.parseColor("#020617"));
-        taskbar.setPadding(dp(8), dp(4), dp(10), dp(4));
+        workspace.addView(rightPane, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
 
-        taskbar.addView(makeBarBtn("START", "#2563EB", new View.OnClickListener() {
-            @Override public void onClick(View v) { showStartMenu(); }
-        }));
-        taskbar.addView(makeBarBtn("WEB", "#1E293B", new View.OnClickListener() {
+        if (!topIsland) {
+            root.addView(buildDockBar(false), new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(46)));
+        }
+    }
+
+    private LinearLayout buildDesktopHomeCard() {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(pillBg("#111827", 12, "#1E293B"));
+        card.setPadding(dp(16), dp(14), dp(16), dp(14));
+
+        TextView header = new TextView(this);
+        header.setText("LAPLET DESKTOP  •  " + currentMode.toUpperCase(Locale.US));
+        header.setTextColor(Color.parseColor("#38BDF8"));
+        header.setTypeface(Typeface.DEFAULT_BOLD);
+        header.setTextSize(14);
+        card.addView(header);
+
+        TextView sub = new TextView(this);
+        sub.setText("Device: " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + " / SDK " + Build.VERSION.SDK_INT + ")\n"
+                + "Quick workspace ready—open Browser, Files, Notes, or tap TERM when you want the shell.");
+        sub.setTextColor(Color.parseColor("#94A3B8"));
+        sub.setTextSize(12);
+        sub.setPadding(0, dp(4), 0, dp(12));
+        card.addView(sub);
+
+        LinearLayout row1 = new LinearLayout(this);
+        row1.setOrientation(LinearLayout.HORIZONTAL);
+        row1.addView(makeQuickCard("Open Browser", "#1D4ED8", new View.OnClickListener() {
             @Override public void onClick(View v) { openBrowser("https://duckduckgo.com"); }
         }));
-        taskbar.addView(makeBarBtn("TERM", "#1E293B", new View.OnClickListener() {
-            @Override public void onClick(View v) { toggleTerminal(); }
+        row1.addView(makeQuickCard("File Manager", "#B45309", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("files"); }
         }));
-        taskbar.addView(makeBarBtn("MODE", "#0F766E", new View.OnClickListener() {
+        card.addView(row1);
+
+        LinearLayout row2 = new LinearLayout(this);
+        row2.setOrientation(LinearLayout.HORIZONTAL);
+        row2.addView(makeQuickCard("Quick Notes", "#047857", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("notes"); }
+        }));
+        row2.addView(makeQuickCard("Shell Terminal", "#334155", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("term"); }
+        }));
+        card.addView(row2);
+
+        return card;
+    }
+
+    private LinearLayout buildDockBar(boolean isTop) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(Color.parseColor(isTop ? "#0F172A" : "#020617"));
+        bar.setPadding(dp(8), dp(4), dp(10), dp(4));
+
+        bar.addView(makeBarBtn("START", "#2563EB", new View.OnClickListener() {
+            @Override public void onClick(View v) { showStartMenu(); }
+        }));
+        bar.addView(makeBarBtn("HOME", "#1E293B", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("home"); }
+        }));
+        bar.addView(makeBarBtn("FILES", "#1E293B", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("files"); }
+        }));
+        bar.addView(makeBarBtn("NOTES", "#1E293B", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("notes"); }
+        }));
+        bar.addView(makeBarBtn("TERM", "#15803D", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("term"); }
+        }));
+        bar.addView(makeBarBtn("STYLE", "#0F766E", new View.OnClickListener() {
             @Override public void onClick(View v) { showModePicker(); }
         }));
-        taskbar.addView(makeBarBtn("EXIT", "#991B1B", new View.OnClickListener() {
+        bar.addView(makeBarBtn("EXIT", "#991B1B", new View.OnClickListener() {
             @Override public void onClick(View v) { exitToStockLauncher(); }
         }));
 
-        taskbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
+        bar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
         clockView = makeClockView();
-        taskbar.addView(clockView);
-
-        root.addView(taskbar, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        bar.addView(clockView);
+        return bar;
     }
 
+    private void openPanel(String target) {
+        saveNotes();
+        if (mainCardArea != null) mainCardArea.setVisibility(View.GONE);
+        if (filesWindow != null) filesWindow.setVisibility(View.GONE);
+        if (notesWindow != null) notesWindow.setVisibility(View.GONE);
+        if (terminalWindow != null) terminalWindow.setVisibility(View.GONE);
+
+        if ("files".equals(target) && filesWindow != null) {
+            filesWindow.setVisibility(View.VISIBLE);
+            refreshFileList(currentDir);
+        } else if ("notes".equals(target) && notesWindow != null) {
+            notesWindow.setVisibility(View.VISIBLE);
+            loadNotes();
+        } else if ("term".equals(target) && terminalWindow != null) {
+            terminalWindow.setVisibility(View.VISIBLE);
+        } else if (mainCardArea != null) {
+            mainCardArea.setVisibility(View.VISIBLE);
+        }
+    }
+
+    // --- CLICKABLE FILE MANAGER PANEL ---
+    private LinearLayout buildFilesWindow() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(pillBg("#0F172A", 12, "#334155"));
+        box.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        filesPathLabel = new TextView(this);
+        filesPathLabel.setTextColor(Color.parseColor("#FBBF24"));
+        filesPathLabel.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        filesPathLabel.setTextSize(12);
+        top.addView(filesPathLabel, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        top.addView(makeBarBtn("UP", "#334155", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                File parent = currentDir.getParentFile();
+                if (parent != null && parent.canRead()) {
+                    currentDir = parent;
+                    refreshFileList(currentDir);
+                }
+            }
+        }));
+        top.addView(makeBarBtn("CLOSE", "#7F1D1D", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("home"); }
+        }));
+        box.addView(top);
+
+        filesScroll = new ScrollView(this);
+        filesList = new LinearLayout(this);
+        filesList.setOrientation(LinearLayout.VERTICAL);
+        filesList.setPadding(0, dp(6), 0, 0);
+        filesScroll.addView(filesList);
+        box.addView(filesScroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        return box;
+    }
+
+    private void refreshFileList(File dir) {
+        if (filesList == null || filesPathLabel == null) return;
+        filesPathLabel.setText(dir.getAbsolutePath());
+        filesList.removeAllViews();
+
+        File[] items = dir.listFiles();
+        if (items == null || items.length == 0) {
+            TextView empty = new TextView(this);
+            empty.setText("(empty or unreadable folder)");
+            empty.setTextColor(Color.parseColor("#94A3B8"));
+            empty.setPadding(dp(4), dp(8), dp(4), dp(8));
+            filesList.addView(empty);
+            return;
+        }
+
+        List<File> sorted = new ArrayList<File>();
+        Collections.addAll(sorted, items);
+        Collections.sort(sorted, new Comparator<File>() {
+            @Override public int compare(File a, File b) {
+                if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                return a.getName().compareToIgnoreCase(b.getName());
+            }
+        });
+
+        for (final File f : sorted) {
+            Button row = new Button(this);
+            String prefix = f.isDirectory() ? "[DIR] " : "[FILE] ";
+            row.setText(prefix + f.getName());
+            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setTextColor(f.isDirectory() ? Color.parseColor("#38BDF8") : Color.parseColor("#E2E8F0"));
+            row.setBackgroundColor(Color.parseColor("#1E293B"));
+            row.setTextSize(12);
+            row.setPadding(dp(10), dp(6), dp(10), dp(6));
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    if (f.isDirectory()) {
+                        currentDir = f;
+                        refreshFileList(currentDir);
+                    } else if (f.getName().toLowerCase(Locale.US).endsWith(".apk")) {
+                        installApkUniversal(f);
+                    } else {
+                        Toast.makeText(LapletActivity.this, f.getName() + " (" + (f.length() / 1024) + " KB)", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            lp.setMargins(0, 0, 0, dp(4));
+            filesList.addView(row, lp);
+        }
+    }
+
+    // --- SCRATCHPAD / NOTES PANEL ---
+    private LinearLayout buildNotesWindow() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackground(pillBg("#0F172A", 12, "#334155"));
+        box.setPadding(dp(10), dp(8), dp(10), dp(8));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(this);
+        title.setText("LAPLET SCRATCHPAD");
+        title.setTextColor(Color.parseColor("#34D399"));
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextSize(13);
+        top.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        top.addView(makeBarBtn("SAVE", "#047857", new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                saveNotes();
+                Toast.makeText(LapletActivity.this, "Notes saved", Toast.LENGTH_SHORT).show();
+            }
+        }));
+        top.addView(makeBarBtn("CLOSE", "#7F1D1D", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("home"); }
+        }));
+        box.addView(top);
+
+        notesEditor = new EditText(this);
+        notesEditor.setHint("Jot down notes, ideas, or commands...");
+        notesEditor.setHintTextColor(Color.parseColor("#64748B"));
+        notesEditor.setTextColor(Color.WHITE);
+        notesEditor.setBackgroundColor(Color.parseColor("#111827"));
+        notesEditor.setGravity(Gravity.TOP | Gravity.START);
+        notesEditor.setTextSize(13);
+        notesEditor.setPadding(dp(8), dp(8), dp(8), dp(8));
+        box.addView(notesEditor, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        return box;
+    }
+
+    private void saveNotes() {
+        if (notesEditor != null) {
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .edit()
+                    .putString("scratchpad", notesEditor.getText().toString())
+                    .apply();
+        }
+    }
+
+    private void loadNotes() {
+        if (notesEditor != null) {
+            String saved = getSharedPreferences(PREFS, MODE_PRIVATE).getString("scratchpad", "");
+            notesEditor.setText(saved);
+        }
+    }
+
+    // --- TV BOX MODE ---
     private void buildTvLayout(LinearLayout root) {
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -238,13 +525,14 @@ public class LapletActivity extends Activity {
         row.addView(makeTvCard("ALL APPS", "#2563EB", new View.OnClickListener() {
             @Override public void onClick(View v) { showStartMenu(); }
         }));
-        row.addView(makeTvCard("SWITCH MODE", "#0F766E", new View.OnClickListener() {
+        row.addView(makeTvCard("SWITCH STYLE", "#0F766E", new View.OnClickListener() {
             @Override public void onClick(View v) { showModePicker(); }
         }));
         root.addView(row, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
     }
 
+    // --- ACADEME / WORK KIOSK MODE ---
     private void buildKioskLayout(LinearLayout root) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -276,14 +564,21 @@ public class LapletActivity extends Activity {
     }
 
     private void showModePicker() {
-        final String[] labels = {"Laplet (Desktop + Terminal)", "TV Box Mode", "Work / Academe Kiosk", "Return to Stock Android"};
+        final String[] labels = {
+                "Laplet Dock (Bottom Bar)",
+                "LordOS Island (Top Bar)",
+                "TV Box Mode",
+                "Work / Academe Kiosk",
+                "Return to Stock Android"
+        };
         new AlertDialog.Builder(this)
-                .setTitle("Switch Device Mode")
+                .setTitle("Switch Layout / Mode")
                 .setItems(labels, new DialogInterface.OnClickListener() {
                     @Override public void onClick(DialogInterface d, int which) {
                         if (which == 0) setMode(MODE_LAPLET, true);
-                        else if (which == 1) setMode(MODE_TV, true);
-                        else if (which == 2) setMode(MODE_KIOSK, true);
+                        else if (which == 1) setMode(MODE_ISLAND, true);
+                        else if (which == 2) setMode(MODE_TV, true);
+                        else if (which == 3) setMode(MODE_KIOSK, true);
                         else exitToStockLauncher();
                     }
                 }).show();
@@ -308,20 +603,30 @@ public class LapletActivity extends Activity {
                 .show();
     }
 
+    // --- TERMINAL WINDOW (Hidden until opened) ---
     private LinearLayout buildTerminalWindow() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackgroundColor(Color.parseColor("#0A0D12"));
+        box.setBackground(pillBg("#0A0D12", 12, "#1E293B"));
         box.setPadding(dp(8), dp(6), dp(8), dp(6));
 
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setBackgroundColor(Color.parseColor("#1E293B"));
+        top.setPadding(dp(6), dp(4), dp(6), dp(4));
+
         TextView titleBar = new TextView(this);
-        titleBar.setText(" laplet@universal  | SDK " + Build.VERSION.SDK_INT + " | " + Build.CPU_ABI);
+        titleBar.setText(" laplet@shell  | SDK " + Build.VERSION.SDK_INT + " | " + Build.CPU_ABI);
         titleBar.setTextColor(Color.parseColor("#4ADE80"));
-        titleBar.setBackgroundColor(Color.parseColor("#1E293B"));
         titleBar.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        titleBar.setTextSize(12);
-        titleBar.setPadding(dp(6), dp(4), dp(6), dp(4));
-        box.addView(titleBar);
+        titleBar.setTextSize(11);
+        top.addView(titleBar, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        top.addView(makeBarBtn("HIDE", "#334155", new View.OnClickListener() {
+            @Override public void onClick(View v) { openPanel("home"); }
+        }));
+        box.addView(top);
 
         termScroll = new ScrollView(this);
         termOutput = new TextView(this);
@@ -330,9 +635,9 @@ public class LapletActivity extends Activity {
         termOutput.setTextSize(12);
         termOutput.setPadding(dp(4), dp(6), dp(4), dp(6));
         if (termBuffer.length() == 0) {
-            termBuffer.append("Laplet OS Universal Shell v0.2 | Dir: ")
+            termBuffer.append("Laplet Shell v0.3 | Dir: ")
                     .append(currentDir.getAbsolutePath())
-                    .append("\nBuilt-ins: get <url> [name], install <apk>, web <url>, mode <laplet|tv|kiosk>, cd, clear, help\n\n");
+                    .append("\nBuilt-ins: get <url> [name], install <apk>, web <url>, mode <laplet|island|tv|kiosk>, cd, clear, help\n\n");
         }
         termOutput.setText(termBuffer.toString());
         termScroll.addView(termOutput);
@@ -351,7 +656,7 @@ public class LapletActivity extends Activity {
 
         termInput = new EditText(this);
         termInput.setTextColor(Color.WHITE);
-        termInput.setHint("get https://... | mode tv | help");
+        termInput.setHint("get https://... | help");
         termInput.setHintTextColor(Color.parseColor("#64748B"));
         termInput.setTypeface(Typeface.MONOSPACE);
         termInput.setTextSize(13);
@@ -395,20 +700,20 @@ public class LapletActivity extends Activity {
         }
         if (bin.equals("help")) {
             appendTerm("Commands:\n"
-                    + "  get <url> [name]       - Download file (aliases: curl, wget)\n"
-                    + "  install <apk>          - Install APK (Android 4.4 to 15+)\n"
-                    + "  web <url>              - Open URL in browser\n"
-                    + "  mode <laplet|tv|kiosk> - Switch UI mode live\n"
-                    + "  cd <path>              - Change folder\n"
-                    + "  <shell cmd>            - Run via /system/bin/sh\n");
+                    + "  get <url> [name]              - Download file (aliases: curl, wget)\n"
+                    + "  install <apk>                 - Install APK (Android 4.4 to 15+)\n"
+                    + "  web <url>                     - Open URL in browser\n"
+                    + "  mode <laplet|island|tv|kiosk> - Switch layout/mode live\n"
+                    + "  cd <path>                     - Change folder\n"
+                    + "  <shell cmd>                   - Run via /system/bin/sh\n");
             return;
         }
         if (bin.equals("mode") && parts.length > 1) {
             String m = parts[1].toLowerCase(Locale.US);
-            if (MODE_LAPLET.equals(m) || MODE_TV.equals(m) || MODE_KIOSK.equals(m)) {
+            if (MODE_LAPLET.equals(m) || MODE_ISLAND.equals(m) || MODE_TV.equals(m) || MODE_KIOSK.equals(m)) {
                 setMode(m, true);
             } else {
-                appendTerm("Modes: laplet, tv, kiosk\n");
+                appendTerm("Modes: laplet, island, tv, kiosk\n");
             }
             return;
         }
@@ -501,7 +806,7 @@ public class LapletActivity extends Activity {
                     conn.setInstanceFollowRedirects(true);
                     conn.setConnectTimeout(15000);
                     conn.setReadTimeout(30000);
-                    conn.setRequestProperty("User-Agent", "LapletOS/0.2");
+                    conn.setRequestProperty("User-Agent", "LapletOS/0.3");
 
                     if (conn instanceof HttpsURLConnection && Build.VERSION.SDK_INT < 21) {
                         SSLContext sc = SSLContext.getInstance("TLSv1.2");
@@ -585,6 +890,7 @@ public class LapletActivity extends Activity {
     }
 
     private void exitToStockLauncher() {
+        saveNotes();
         PackageManager pm = getPackageManager();
         Intent home = new Intent(Intent.ACTION_MAIN);
         home.addCategory(Intent.CATEGORY_HOME);
@@ -599,12 +905,6 @@ public class LapletActivity extends Activity {
             }
         }
         Toast.makeText(this, "No stock launcher found", Toast.LENGTH_SHORT).show();
-    }
-
-    private void toggleTerminal() {
-        if (terminalWindow != null) {
-            terminalWindow.setVisibility(terminalWindow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
-        }
     }
 
     private void appendTerm(final String text) {
@@ -625,7 +925,7 @@ public class LapletActivity extends Activity {
         TextView tv = new TextView(this);
         tv.setTextColor(Color.WHITE);
         tv.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        tv.setTextSize(14);
+        tv.setTextSize(13);
         tv.setText(new SimpleDateFormat("HH:mm", Locale.US).format(new Date()));
         return tv;
     }
@@ -634,13 +934,29 @@ public class LapletActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(12);
+        b.setTextSize(11);
         b.setFocusable(true);
-        b.setBackgroundColor(Color.parseColor(hex));
+        b.setBackground(pillBg(hex, 8, null));
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp));
         lp.setMargins(0, 0, 0, dp(8));
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private Button makeQuickCard(String label, String hex, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setTextColor(Color.WHITE);
+        b.setTextSize(13);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setFocusable(true);
+        b.setBackground(pillBg(hex, 10, null));
+        b.setOnClickListener(l);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(64), 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4));
         b.setLayoutParams(lp);
         return b;
     }
@@ -652,7 +968,7 @@ public class LapletActivity extends Activity {
         b.setTextSize(16);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setFocusable(true);
-        b.setBackgroundColor(Color.parseColor(hex));
+        b.setBackground(pillBg(hex, 12, null));
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(180), dp(120));
         lp.setMargins(dp(10), dp(10), dp(10), dp(10));
@@ -664,14 +980,14 @@ public class LapletActivity extends Activity {
         Button b = new Button(this);
         b.setText(label);
         b.setTextColor(Color.WHITE);
-        b.setTextSize(11);
+        b.setTextSize(10);
         b.setFocusable(true);
-        b.setBackgroundColor(Color.parseColor(hex));
-        b.setPadding(dp(10), dp(2), dp(10), dp(2));
+        b.setBackground(pillBg(hex, 6, null));
+        b.setPadding(dp(8), dp(2), dp(8), dp(2));
         b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.MATCH_PARENT);
-        lp.setMargins(0, 0, dp(6), 0);
+        lp.setMargins(0, 0, dp(5), 0);
         b.setLayoutParams(lp);
         return b;
     }
